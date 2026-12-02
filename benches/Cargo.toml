@@ -13,7 +13,14 @@ io = { path = "../crates/io" }
 itertools = "0.15.0"
 tokio = { workspace = true }
 
+
 [[bench]]
 name = "bench_timesurface"
 path = "visualisations/bench_timesurface.rs"
+harness = false
+
+
+[[bench]]
+name = "bench_event_frame"
+path = "visualisations/bench_event_frame.rs"
 harness = false

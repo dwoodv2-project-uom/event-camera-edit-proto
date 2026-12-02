@@ -187,15 +187,26 @@ impl Renderer for VisualisationState {
                     let mut polarities = vec![0; (width * height) as usize];
 
                     // find left most (polarity offs and ons) checkpoint from t and read from [t-checkpoint t, t]
+
                     let left_most_checkpoint = state.get_left_most_checkpoint(timestamp - self.params.event_frame_params.delta_t as u64).await;
 
+                    #[cfg(not(feature = "benchmarking"))]
                     let checkpoint_ts = left_most_checkpoint.0;
+
+                    #[cfg(feature = "benchmarking")]
+                    let checkpoint_ts = match &left_most_checkpoint {
+                        Some(checkpoint) => checkpoint.0,
+                        None => u64::MIN,
+                    };
 
                     let delta_t = self.params.event_frame_params.delta_t as u64 * 1000;
 
                     let packets = if checkpoint_ts > timestamp - delta_t as u64 {
                         // Checkpoint is within delta T so we can read less (from C) using caching
                         // t-dt -------- C------------t
+
+                        #[cfg(feature = "benchmarking")]
+                        let left_most_checkpoint = left_most_checkpoint.clone().unwrap();
 
                         let time_from_checkpoint_to_t = timestamp - left_most_checkpoint.0;
 
