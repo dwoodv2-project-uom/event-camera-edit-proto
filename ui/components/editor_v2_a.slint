@@ -1,0 +1,830 @@
+import {
+    Button,
+    VerticalBox,
+    HorizontalBox,
+    ComboBox,
+    Slider,
+    CheckBox,
+} from "std-widgets.slint";
+import { DebugPopup } from "debug.slint";
+import { Timeline } from "timeline.slint";
+
+export struct TileState {
+    id: int,
+    visualisation: string,
+    has_selected_vis: bool,
+    decay_constant: int,
+    decay_type: string,
+    colour_map: string,
+}
+
+component VisualisationTile inherits Rectangle {
+    in-out property <TileState> state;
+    in property <bool> is_selected: false;
+    in property <image> preview_source;
+    in property <bool> show_drop_overlay: false;
+    in property <string> drop_zone: ""; // "left" | "right" | "top" | "bottom"
+
+    callback selected();
+    callback split_tile(string); // "horizontal" | "vertical"
+    callback popout_tile();
+    callback save_snapshot();
+    callback close_tile();
+    callback visualisation_changed(string);
+
+    background: #181a1f;
+    // Design A exclusive: active tile highlighted with an accent border
+    border-width: root.is_selected ? 2px : 1px;
+    border-color: root.is_selected ? #3b82f6 : #2c313a;
+    clip: true;
+
+    VerticalLayout {
+        // 1. Tile Top Bar (Design A: Split, Expand, Camera on left; Visualisation dropdown + Close on right)
+        Rectangle {
+            height: 32px;
+            background: root.is_selected ? #262c36 : #21252b;
+
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 4px;
+                alignment: space-between;
+
+                // Left shared action buttons
+                HorizontalLayout {
+                    spacing: 4px;
+                    alignment: start;
+
+                    Button {
+                        text: "⬓"; // Horizontal split
+                        width: 28px;
+                        clicked => {
+                            root.selected();
+                            root.split_tile("horizontal");
+                        }
+                    }
+
+                    Button {
+                        text: "⬒"; // Vertical split
+                        width: 28px;
+                        clicked => {
+                            root.selected();
+                            root.split_tile("vertical");
+                        }
+                    }
+
+                    Button {
+                        text: "⧉"; // Expand / pop out into new window
+                        width: 28px;
+                        clicked => {
+                            root.selected();
+                            root.popout_tile();
+                        }
+                    }
+
+                    Button {
+                        text: "📷"; // Save image snapshot
+                        width: 28px;
+                        clicked => {
+                            root.selected();
+                            root.save_snapshot();
+                        }
+                    }
+                }
+
+                // Right controls: Visualisation dropdown + remove tile ('x')
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+
+                    ComboBox {
+                        width: 140px;
+                        model: ["Time surface", "Voxel", "Depth map", "Event Frame", "IMU"];
+                        current-value: root.state.visualisation;
+                        selected(val) => {
+                            root.selected();
+                            root.state.visualisation = val;
+                            root.state.has_selected_vis = true;
+                            root.visualisation_changed(val);
+                        }
+                    }
+
+                    Button {
+                        text: "✕";
+                        width: 28px;
+                        clicked => {
+                            root.close_tile();
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Tile Viewport (clicking anywhere inside selects/highlights the tile)
+        Rectangle {
+            vertical-stretch: 1;
+            background: #121417;
+
+            TouchArea {
+                clicked => {
+                    root.selected();
+                }
+            }
+
+            if root.state.has_selected_vis : Image {
+                width: 100%;
+                height: 100%;
+                source: root.preview_source;
+                image-fit: contain;
+            }
+
+            // Shown after splitting a tile until a visualisation is chosen
+            if !root.state.has_selected_vis : VerticalBox {
+                alignment: center;
+                spacing: 8px;
+
+                Text {
+                    text: "Select a visualisation";
+                    color: #abb2bf;
+                    horizontal-alignment: center;
+                    font-weight: 700;
+                }
+
+                for vis_name in ["Time surface", "Voxel", "Depth map", "FRME", "IMU"] : Button {
+                    text: vis_name;
+                    width: 180px;
+                    clicked => {
+                        root.selected();
+                        root.state.visualisation = vis_name;
+                        root.state.has_selected_vis = true;
+                        root.visualisation_changed(vis_name);
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Drag-and-Drop Slice Preview Overlay
+    if root.show_drop_overlay : Rectangle {
+        background: #3b82f644;
+        border-width: 2px;
+        border-color: #3b82f6;
+        x: root.drop_zone == "right" ? parent.width / 2 : 0px;
+        y: root.drop_zone == "bottom" ? parent.height / 2 : 0px;
+        width: (root.drop_zone == "left" || root.drop_zone == "right") ? parent.width / 2 : parent.width;
+        height: (root.drop_zone == "top" || root.drop_zone == "bottom") ? parent.height / 2 : parent.height;
+    }
+}
+
+export component AppWindow inherits Window {
+    default-font-size: 10pt;
+    preferred-width: 1920px;
+    preferred-height: 1080px;
+    background: #1e2127;
+
+    // Properties matching original editor.slint backend interface
+    in property <image> texture;
+    in property <string> render_backend;
+    in property <string> device;
+    in property <string> device_capabilities;
+
+    in property <string> filename;
+    in property <string> sensor;
+    in property <string> events: "0";
+    in property <string> duration: "0 µs";
+    in property <string> file_error;
+    in property <bool> file_loading;
+    in property <int> current_timestamp: 0;
+    in property <string> current_timestamp_formatted;
+    in property <float> offset_s;
+    in property <int> preview_width;
+    in property <int> preview_height;
+    in property <image> preview_texture;
+    in property <image> preview_texture_1;
+    in property <image> timeline_svg <=> timeline.timeline_svg;
+    out property <length> timeline_width: timeline.width;
+    out property <length> timeline_height: timeline.height;
+
+    // Design A UI state
+    in-out property <[string]> layouts: ["Layout 1", "Layout 2"];
+    in-out property <int> active_layout_index: 0;
+    in-out property <int> active_tile_id: 0;
+    in-out property <bool> left_sidebar_collapsed: false;
+    in-out property <length> left_sidebar_width: 260px;
+    in-out property <length> right_sidebar_width: 260px;
+    in-out property <length> timeline_height_pref: 260px;
+    in-out property <float> left_tile_ratio: 0.5;
+
+    in-out property <TileState> tile_0: {
+        id: 0,
+        visualisation: "Time surface",
+        has_selected_vis: true,
+        decay_constant: 50,
+        decay_type: "Exponential",
+        colour_map: "Polarity (Red/Blue)",
+    };
+
+    in-out property <TileState> tile_1: {
+        id: 1,
+        visualisation: "Voxel",
+        has_selected_vis: true,
+        decay_constant: 50,
+        decay_type: "Linear",
+        colour_map: "Viridis",
+    };
+
+    // Callbacks matching original editor.slint + Design A extensions
+    callback open_file();
+    pure callback render_timeline(float, float) -> image;
+    callback timeline_resized(length, length);
+    callback decay_mode_changed(string);
+    callback decay_constant_changed(decay_ms: int);
+    callback colour_map_changed(string);
+    callback visualisation_changed(int, string);
+    callback pause_play(is_paused: bool);
+    callback skip_forward();
+    callback skip_backward();
+    callback skip_start_end(is_start: bool);
+
+    debug_menu := DebugPopup {
+        texture: root.texture;
+        render_backend: root.render_backend;
+        device: root.device;
+        device_capabilities: root.device_capabilities;
+    }
+
+    MenuBar {
+        Menu {
+            title: "File";
+
+            MenuItem {
+                title: "Open...";
+                enabled: !root.file_loading;
+                activated => {
+                    root.open_file();
+                }
+            }
+
+            MenuItem {
+                title: "Quit";
+            }
+        }
+
+        Menu {
+            title: "Debug";
+
+            MenuItem {
+                title: "GPU info";
+                activated => {
+                    debug_menu.show();
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        padding: 4px;
+        spacing: 4px;
+
+        // Upper Workspace: VISUALISATION CONTROLS (left) + TILING (center) + PLAYBACK INFO / POSTPROCESSING (right)
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 4px;
+
+            // 1. LEFT SIDEBAR: VISUALISATION CONTROLS (Design A exclusive)
+            Rectangle {
+                width: root.left_sidebar_collapsed ? 36px : root.left_sidebar_width;
+                background: #21252b;
+                border-width: 1px;
+                border-color: #3a3f4b;
+                clip: true;
+
+                // Expanded state
+                if !root.left_sidebar_collapsed : VerticalLayout {
+                    padding: 10px;
+                    spacing: 10px;
+
+                    // Top-left retract button + header
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        Button {
+                            text: "◧";
+                            width: 28px;
+                            height: 26px;
+                            clicked => {
+                                root.left_sidebar_collapsed = true;
+                            }
+                        }
+
+                        Text {
+                            text: "Visualisation Controls";
+                            font-weight: 700;
+                            font-size: 14px;
+                            color: #ffffff;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    Text {
+                        text: "Selected: Tile " + (root.active_tile_id + 1) + " (" + (root.active_tile_id == 0 ? root.tile_0.visualisation : root.tile_1.visualisation) + ")";
+                        color: #61afef;
+                        font-size: 11px;
+                        overflow: elide;
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: #3a3f4b;
+                    }
+
+                    // Controls for Time surface when selected
+                    if (root.active_tile_id == 0 ? root.tile_0.visualisation : root.tile_1.visualisation) == "Time surface" : VerticalLayout {
+                        spacing: 8px;
+
+                        Text {
+                            text: "Decay constant: " + (root.active_tile_id == 0 ? root.tile_0.decay_constant : root.tile_1.decay_constant) + " ms";
+                            color: #dcdfe4;
+                        }
+
+                        Slider {
+                            minimum: 1;
+                            maximum: 200;
+                            value: root.active_tile_id == 0 ? root.tile_0.decay_constant : root.tile_1.decay_constant;
+                            changed(val) => {
+                                if (root.active_tile_id == 0) {
+                                    root.tile_0.decay_constant = Math.round(val);
+                                } else {
+                                    root.tile_1.decay_constant = Math.round(val);
+                                }
+                                root.decay_constant_changed(Math.round(val));
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+
+                            Text {
+                                text: "Decay:";
+                                color: #dcdfe4;
+                                vertical-alignment: center;
+                            }
+
+                            ComboBox {
+                                model: ["Exponential", "Linear"];
+                                current-value: root.active_tile_id == 0 ? root.tile_0.decay_type : root.tile_1.decay_type;
+                                selected(val) => {
+                                    if (root.active_tile_id == 0) {
+                                        root.tile_0.decay_type = val;
+                                    } else {
+                                        root.tile_1.decay_type = val;
+                                    }
+                                    root.decay_mode_changed(val);
+                                }
+                            }
+                        }
+                    }
+
+                    // Placeholder controls for other visualisations
+                    if (root.active_tile_id == 0 ? root.tile_0.visualisation : root.tile_1.visualisation) != "Time surface" : Text {
+                        text: "Parameters for " + (root.active_tile_id == 0 ? root.tile_0.visualisation : root.tile_1.visualisation) + " will populate here.";
+                        color: #9da5b4;
+                        wrap: word-wrap;
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: #3a3f4b;
+                    }
+
+                    // Colour map selector in left sidebar (Design A story)
+                    Text {
+                        text: "Colour Map";
+                        color: #dcdfe4;
+                        font-weight: 600;
+                    }
+
+                    ComboBox {
+                        model: ["Polarity (Red/Blue)", "Viridis", "Plasma", "Inferno", "Grayscale"];
+                        current-value: root.active_tile_id == 0 ? root.tile_0.colour_map : root.tile_1.colour_map;
+                        selected(val) => {
+                            if (root.active_tile_id == 0) {
+                                root.tile_0.colour_map = val;
+                            } else {
+                                root.tile_1.colour_map = val;
+                            }
+                            root.colour_map_changed(val);
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                    }
+                }
+
+                // Collapsed state: top-left expand button
+                if root.left_sidebar_collapsed : VerticalLayout {
+                    padding: 4px;
+                    alignment: start;
+
+                    Button {
+                        text: "◨";
+                        width: 28px;
+                        height: 26px;
+                        clicked => {
+                            root.left_sidebar_collapsed = false;
+                        }
+                    }
+                }
+            }
+
+            // Left Sidebar Resize Handle
+            if !root.left_sidebar_collapsed : Rectangle {
+                width: 6px;
+                background: left_sidebar_splitter.has-hover ? #3b82f6 : #2c313a;
+
+                left_sidebar_splitter := TouchArea {
+                    mouse-cursor: col-resize;
+                    moved => {
+                        root.left_sidebar_width = Math.clamp(
+                            root.left_sidebar_width + (self.mouse-x - self.pressed-x),
+                            180px,
+                            480px
+                        );
+                    }
+                }
+            }
+
+            // 2. CENTER TILING CONTAINER
+            Rectangle {
+                horizontal-stretch: 1;
+                background: #181a1f;
+                border-width: 1px;
+                border-color: #3a3f4b;
+
+                VerticalLayout {
+                    // Layout Tabs Bar
+                    Rectangle {
+                        height: 30px;
+                        background: #21252b;
+
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            spacing: 4px;
+                            alignment: start;
+
+                            for layout_name[idx] in root.layouts : Rectangle {
+                                background: idx == root.active_layout_index ? #2c313a : #181a1f;
+                                border-radius: 3px;
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 4px;
+                                    spacing: 6px;
+
+                                    TouchArea {
+                                        clicked => {
+                                            root.active_layout_index = idx;
+                                        }
+
+                                        Text {
+                                            text: layout_name;
+                                            color: idx == root.active_layout_index ? #ffffff : #9da5b4;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    // Close tab 'x' only shown when > 1 layout exists
+                                    if root.layouts.length > 1 : Button {
+                                        text: "✕";
+                                        width: 20px;
+                                        height: 20px;
+                                    }
+                                }
+                            }
+
+                            Button {
+                                text: "+";
+                                width: 26px;
+                                height: 24px;
+                            }
+                        }
+                    }
+
+                    // Resizable Split Tiles Area (uses horizontal-stretch to prevent width recursion)
+                    tiles_row := HorizontalLayout {
+                        vertical-stretch: 1;
+                        spacing: 0px;
+
+                        VisualisationTile {
+                            horizontal-stretch: root.left_tile_ratio;
+                            state <=> root.tile_0;
+                            is_selected: root.active_tile_id == 0;
+                            preview_source: root.preview_texture;
+                            selected => {
+                                root.active_tile_id = 0;
+                            }
+                            visualisation_changed(vis) => {
+                                root.visualisation_changed(0, vis);
+                            }
+                        }
+
+                        // Horizontal Tile Resize Handle
+                        Rectangle {
+                            width: 6px;
+                            background: tile_splitter.has-hover ? #3b82f6 : #2c313a;
+
+                            tile_splitter := TouchArea {
+                                mouse-cursor: col-resize;
+                                moved => {
+                                    if (tiles_row.width > 0px) {
+                                        root.left_tile_ratio = Math.clamp(
+                                            (self.mouse-x + parent.x) / tiles_row.width,
+                                            0.15,
+                                            0.85
+                                        );
+                                    }
+                                }
+                            }
+                        }
+
+                        VisualisationTile {
+                            horizontal-stretch: 1.0 - root.left_tile_ratio;
+                            state <=> root.tile_1;
+                            is_selected: root.active_tile_id == 1;
+                            preview_source: root.preview_texture_1;
+                            selected => {
+                                root.active_tile_id = 1;
+                            }
+                            visualisation_changed(vis) => {
+                                root.visualisation_changed(1, vis);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right Sidebar Resize Handle
+            Rectangle {
+                width: 6px;
+                background: container_h_splitter.has-hover ? #3b82f6 : #2c313a;
+
+                container_h_splitter := TouchArea {
+                    mouse-cursor: col-resize;
+                    moved => {
+                        root.right_sidebar_width = Math.clamp(
+                            root.right_sidebar_width - (self.mouse-x - self.pressed-x),
+                            180px,
+                            500px
+                        );
+                    }
+                }
+            }
+
+            // 3. RIGHT SIDEBAR: PLAYBACK INFO (top) + POSTPROCESSING (bottom)
+            Rectangle {
+                width: root.right_sidebar_width;
+                background: #21252b;
+                border-width: 1px;
+                border-color: #3a3f4b;
+                clip: true;
+
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+
+                    Text {
+                        text: "Playback Info";
+                        font-weight: 700;
+                        font-size: 16px;
+                        color: #ffffff;
+                    }
+
+                    Text {
+                        text: "File: " + root.filename;
+                        color: #abb2bf;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: "Sensor: " + root.sensor;
+                        color: #abb2bf;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: "Total events: " + root.events;
+                        color: #abb2bf;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: "Duration: " + root.duration;
+                        color: #abb2bf;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: "Timestamp: " + root.current_timestamp;
+                        color: #abb2bf;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        visible: root.file_loading;
+                        text: "Opening file...";
+                        color: #61afef;
+                    }
+
+                    Text {
+                        visible: root.file_error != "";
+                        text: root.file_error;
+                        color: #e06c75;
+                        overflow: elide;
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: #3a3f4b;
+                    }
+
+                    Text {
+                        text: "Polarity Histogram";
+                        color: #dcdfe4;
+                        font-weight: 600;
+                    }
+
+                    Rectangle {
+                        height: 110px;
+                        background: #181a1f;
+                        border-width: 1px;
+                        border-color: #3a3f4b;
+
+                        Text {
+                            text: "POLARITY HISTOGRAM";
+                            color: #7f848e;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: #3a3f4b;
+                    }
+
+                    Text {
+                        text: "Postprocessing";
+                        font-weight: 700;
+                        font-size: 16px;
+                        color: #ffffff;
+                    }
+
+                    CheckBox {
+                        text: "Hot pixel filter";
+                        checked: true;
+                    }
+
+                    CheckBox {
+                        text: "Refractory period filter";
+                        checked: false;
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                    }
+                }
+            }
+        }
+
+        // Bottom Container Resize Handle
+        Rectangle {
+            height: 6px;
+            background: container_v_splitter.has-hover ? #3b82f6 : #2c313a;
+
+            container_v_splitter := TouchArea {
+                mouse-cursor: row-resize;
+                moved => {
+                    root.timeline_height_pref = Math.clamp(
+                        root.timeline_height_pref - (self.mouse-y - self.pressed-y),
+                        140px,
+                        450px
+                    );
+                }
+            }
+        }
+
+        // BOTTOM AREA: Transport Controls + TIMELINE
+        Rectangle {
+            height: root.timeline_height_pref;
+            background: #181a1f;
+            border-width: 1px;
+            border-color: #3a3f4b;
+
+            property <string> pause_play_icon: "▶︎";
+
+            VerticalLayout {
+                padding: 4px;
+                spacing: 4px;
+
+                HorizontalLayout {
+                    height: 30px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    Button {
+                        text: "⏮";
+                        clicked => {
+                            root.skip_start_end(true);
+                        }
+                    }
+
+                    Button {
+                        text: "<";
+                        clicked => {
+                            root.skip_backward();
+                        }
+                    }
+
+                    Button {
+                        text: pause_play_icon;
+                        clicked => {
+                            pause_play_icon = pause_play_icon == "⏸" ? "▶︎" : "⏸";
+                            root.pause_play(pause_play_icon == "▶︎");
+                        }
+                    }
+
+                    Button {
+                        text: ">";
+                        clicked => {
+                            root.skip_forward();
+                        }
+                    }
+
+                    Button {
+                        text: "⏭";
+                        clicked => {
+                            root.skip_start_end(false);
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 2px;
+
+                        TextInput {
+                            width: 32px;
+                            input-type: decimal;
+                            text: "1";
+                            color: #dcdfe4;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: "x";
+                            color: #abb2bf;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 4px;
+
+                        Text {
+                            text: "ts: ";
+                            color: #abb2bf;
+                            vertical-alignment: center;
+                        }
+
+                        TextInput {
+                            width: 90px;
+                            input-type: decimal;
+                            text: root.current_timestamp_formatted;
+                            color: #dcdfe4;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: " offset: " + root.offset_s + " s";
+                            color: #abb2bf;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // Wrapper Rectangle isolates Timeline's layout-info from timeline_svg updates
+                Rectangle {
+                    vertical-stretch: 1;
+
+                    timeline := Timeline {
+                        width: 100%;
+                        height: 100%;
+                        resized(w, h) => {
+                            root.timeline_resized(w, h);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
