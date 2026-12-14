@@ -1,8 +1,12 @@
 use std::{cmp::{max, min}, sync::Arc, time::Duration};
 use tokio::{
     sync::{Mutex, watch},
-    time::{MissedTickBehavior, interval},
 };
+
+#[cfg(not(target_arch = "wasm32"))]
+use tokio::time::{interval, MissedTickBehavior};
+#[cfg(target_arch = "wasm32")]
+use wasmtimer::tokio::{interval, MissedTickBehavior}; // use wasm timer instead of tokio timer for WASM, TODO: this crate is not well maintained, consider alternatives at some point.
 
 use crate::app::state::AppState;
 

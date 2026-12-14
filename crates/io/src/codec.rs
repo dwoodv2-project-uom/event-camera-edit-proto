@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use std::{io::ErrorKind, pin::Pin, str::FromStr};
-use tokio::fs::File;
+use tokio::{io::AsyncSeek};
 use tokio::io::AsyncRead;
 
 use crate::{
@@ -10,7 +10,24 @@ use crate::{
 };
 
 /// (asyncronous) source of bytes, e.g. a file, network stream etc.
-pub type ByteSource = Pin<Box<dyn AsyncRead + Send>>;
+//pub type ByteSource = Pin<Box<dyn AsyncRead + Send>>;
+
+/// a platform-agnostic (WASM + desktop) file source (e.g. Box(tokio::fs::File) for native, Box(std::io::Cursor) for WASM)
+
+#[cfg(not(target_arch = "wasm32"))]
+pub trait AsyncReadSeek: AsyncRead + AsyncSeek + Unpin + Send {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: AsyncRead + AsyncSeek + Unpin + Send> AsyncReadSeek for T {}
+
+#[cfg(target_arch = "wasm32")]
+pub trait AsyncReadSeek: AsyncRead + AsyncSeek + Unpin {}
+#[cfg(target_arch = "wasm32")]
+impl<T: AsyncRead + AsyncSeek + Unpin> AsyncReadSeek for T {}
+
+pub type ByteSource = Box<dyn AsyncReadSeek>;
+pub type FileSource = ByteSource;
+
+
 
 /// Represents a codec which decodes / encodes a video file.
 pub trait Codec {
@@ -26,12 +43,11 @@ pub trait DecoderFactory: Codec {
     type Decoder: Decoder;
     /// Opens and validates a file.
     /// It does not decode the entire file, responsibility is delegated to the decoder.
-    async fn open(&self, source: File) -> Result<Box<Self::Decoder>, FileReadError>;
+    async fn open(&self, source: ByteSource) -> Result<Box<Self::Decoder>, FileReadError>;
 }
 
 /// Represents a decoder which decodes a video file. Basically just a fancy iterator over the decoded frames.
 
-#[async_trait]
 pub trait Decoder {
     /// Get metadata about the decoded video.
     fn metadata(&self) -> &VideoMetadata;

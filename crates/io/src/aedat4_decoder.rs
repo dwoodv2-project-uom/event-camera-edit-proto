@@ -3,7 +3,7 @@ use std::io::{ErrorKind, Read as _, SeekFrom};
 use regex::Regex;
 
 
-use async_trait::async_trait;
+//use async_trait::async_trait;
 ///
 /// Decoder for the AEDAT4 file format decribed [here](https://docs.inivation.com/software/software-advanced-usage/file-formats/aedat-4.0.html).
 ///
@@ -14,7 +14,7 @@ use xml::{
     reader::{EventReader, XmlEvent},
 };
 
-use crate::codec::PacketType;
+use crate::codec::{ByteSource, PacketType};
 use crate::file_data_table::{PacketHeader, size_prefixed_root_as_file_data_table};
 use crate::utils::decompress;
 use crate::{
@@ -24,7 +24,16 @@ use crate::{
     error::{DecodeError, FileReadError},
     file::{AEDAT4_FORMAT, FileFormat},
 };
+
+
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::fs::File;
+
+// tokio::fs::File is not available on WASM, so use std::fs::File instead.
+#[cfg(target_arch = "wasm32")]
+use std::fs::File;
+#[cfg(target_arch = "wasm32")]
+use std::io::Cursor;
 
 /// Struct representing the state of AEDAT4 codec.
 pub struct Aedat4;
@@ -63,7 +72,7 @@ impl FileDataTable {
     /// Creates a new `FileDataTable` from the given bytes.
     /// We have to do some extra reading, as we need to determine the type of the packet (therefore have to read)
     pub async fn new(
-        reader: &mut BufReader<File>,
+        reader: &mut BufReader<ByteSource>,
         decompressed_bytes: Vec<u8>,
         compression_type: CompressionType,
     ) -> Result<Self, DecodeError> {
@@ -160,7 +169,7 @@ impl FileDataTable {
 }
 
 async fn read_exact_and_handle_err(
-    buffered_reader: &mut BufReader<File>,
+    buffered_reader: &mut BufReader<ByteSource>,
     buffer: &mut [u8],
 ) -> Result<(), FileReadError> {
     match buffered_reader
@@ -180,7 +189,7 @@ async fn read_exact_and_handle_err(
     }
 }
 async fn read_packet(
-    reader: &mut BufReader<File>,
+    reader: &mut BufReader<ByteSource>,
     compression_type: CompressionType,
     offset: u64,
     header: PacketHeader,
@@ -263,7 +272,7 @@ impl Codec for Aedat4 {
 
 impl DecoderFactory for Aedat4 {
     type Decoder = Aedat4Decoder;
-    async fn open(&self, source: File) -> Result<Box<Aedat4Decoder>, FileReadError> {
+    async fn open(&self, source: ByteSource) -> Result<Box<Aedat4Decoder>, FileReadError> {
         // check the magic bytes and parse the IOHeader to get metadata
 
         let mut buffered_reader = BufReader::new(source);
@@ -429,12 +438,11 @@ impl DecoderFactory for Aedat4 {
 pub struct Aedat4Decoder {
     pub file_data_table: FileDataTable,
     /// The buffered reader for reading the AEDAT4 file.
-    pub buffered_reader: BufReader<File>,
+    pub buffered_reader: BufReader<ByteSource>,
     /// The metadata for the video.
     pub metadata: Option<VideoMetadata>,
 }
 
-#[async_trait]
 impl Decoder for Aedat4Decoder {
     fn metadata(&self) -> &VideoMetadata {
         self.metadata.as_ref().unwrap()

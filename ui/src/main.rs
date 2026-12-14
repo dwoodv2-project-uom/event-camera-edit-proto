@@ -2,17 +2,31 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 pub mod renderer;
 
+pub mod utils;
+
 use chrono::DateTime;
 use slint::{
     Image, ToSharedString,
     wgpu_30::{WGPUConfiguration, WGPUSettings, wgpu},
 };
-use tokio::{runtime, sync::Mutex};
+use tokio::{sync::Mutex};
 
-use std::{path::PathBuf, sync::Arc, time::Instant};
+#[cfg(target_arch = "wasm32")]
+use tokio_util::compat::FuturesAsyncReadCompatExt;
+
+// use web_fs::File for WASM builds, tokio::fs::File for desktop.
+#[cfg(target_arch = "wasm32")]
+use web_fs::File as File;
+
+#[cfg(not(target_arch = "wasm32"))]
+use tokio::fs::File as File;
+
+
+use std::{future::Future, path::PathBuf, sync::Arc};
+
+use utils::async_executor::{spawn_ui_future, on_ui, sleep};
 
 pub mod visualisations;
-use visualisations::timeline;
 
 pub mod app;
 use app::state::AppState;
@@ -56,14 +70,20 @@ pub fn main() {
     let editor_window = AppWindow::new().expect("failed to create app window");
     let state = AppState::new(render_tx);
 
+    #[cfg(not(target_arch = "wasm32"))]
     let runtime = Arc::new(
-        tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .expect("could not create Tokio runtime"),
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("could not create Tokio runtime"),
     );
 
+
+    #[cfg(not(target_arch = "wasm32"))]
     wire(&editor_window, state, runtime, render_rx);
+
+    #[cfg(target_arch = "wasm32")]
+    wire(&editor_window, state, render_rx);
 
     let editor_weak = editor_window.as_weak();
     let mut renderer = None;
@@ -112,6 +132,7 @@ pub fn main() {
 fn wire(
     ui: &AppWindow,
     state: Arc<Mutex<AppState>>,
+    #[cfg(not(target_arch = "wasm32"))]
     runtime: Arc<tokio::runtime::Runtime>,
     mut render_rx: tokio::sync::mpsc::Receiver<ImageUpdate>,
 ) {
@@ -119,6 +140,7 @@ fn wire(
     // File opening logic
     {
         let state_for_open_file = Arc::clone(&state);
+        #[cfg(not(target_arch = "wasm32"))]
         let runtime_for_open_file = Arc::clone(&runtime);
         ui.on_open_file(move || {
             let Some(ui) = ui_weak.upgrade() else {
@@ -129,74 +151,76 @@ fn wire(
             }
             ui.set_file_loading(true);
             ui.set_file_error("".into());
-            let state = Arc::clone(&state_for_open_file);
-            let runtime = Arc::clone(&runtime_for_open_file);
 
+            let state = Arc::clone(&state_for_open_file);
             let ui_weak = ui.as_weak();
-            let handle = std::thread::spawn(move || {
-                let result = runtime.block_on(pick_and_open_file(Arc::clone(&state)));
-                let _ = ui_weak.upgrade_in_event_loop(move |ui| {
-                    ui.set_file_loading(false);
-                    match result {
-                        Ok(Some((path, metadata, file_data_table))) => {
-                            let sensor = metadata
-                                .as_ref()
-                                .and_then(|metadata| {
-                                    metadata
-                                        .output_modules
-                                        .iter()
-                                        .find_map(|module| module.output_info.source.as_deref())
+            #[cfg(not(target_arch = "wasm32"))]
+            let runtime = Arc::clone(&runtime_for_open_file);
+            let timeline_width = ui.get_timeline_width().max(1.0) as u32;
+            let timeline_height = ui.get_timeline_height().max(1.0) as u32;
+
+            spawn_ui_future!(runtime.as_ref(), async move {
+                match pick_and_open_file(Arc::clone(&state)).await {
+                    Ok(Some((path, metadata, file_data_table))) => {
+                        let sensor = metadata
+                            .as_ref()
+                            .and_then(|metadata| {
+                                metadata.output_modules.iter().find_map(|module| {
+                                    module.output_info.source.as_deref()
                                 })
-                                .unwrap_or("Unknown")
-                                .to_owned();
-                            let events = file_data_table.total_events.to_string();
-                            let duration = file_data_table.ts_end - file_data_table.ts_start;
-                            ui.set_filename(path.to_string_lossy().as_ref().into());
+                            })
+                            .unwrap_or("Unknown")
+                            .to_owned();
+                        let events = file_data_table.total_events.to_string();
+                        let duration = file_data_table.ts_end - file_data_table.ts_start;
+                        let timestamp = file_data_table.ts_start;
+                        let iso_formatted = DateTime::from_timestamp_micros(timestamp)
+                            .unwrap()
+                            .to_rfc3339();
+
+                        on_ui(ui_weak, move |ui| {
+                            ui.set_file_loading(false);
+                            ui.set_filename(path.into());
                             ui.set_sensor(sensor.into());
                             ui.set_events(events.into());
                             ui.set_duration(format!("{} s", duration as f64 * 1e-6).into());
-                            ui.set_current_timestamp(file_data_table.ts_start as i32);
-                            let iso_formatted =
-                                DateTime::from_timestamp_micros(file_data_table.ts_start)
-                                    .unwrap()
-                                    .to_rfc3339();
+                            ui.set_current_timestamp(timestamp as i32);
                             ui.set_current_timestamp_formatted((&iso_formatted).into());
                             ui.set_offset_s(0.0);
-                            let timeline_width = ui.get_timeline_width().max(1.0) as u32;
-                            let timeline_height = ui.get_timeline_height().max(1.0) as u32;
-                            runtime.block_on(async {
-                                let app_state = state.lock().await;
-                                let visualisation_state =
-                                    Arc::clone(&app_state.visualisation_state);
-                                let visualisation_state = visualisation_state.lock().await;
-                                visualisation_state
-                                    .render(
-                                        VisualisationMode::Timeline,
-                                        0,
-                                        timeline_width,
-                                        timeline_height,
-                                        &app_state,
-                                    )
-                                    .await;
-                            });
-                        }
-                        Ok(None) => {}
-                        Err(error) => ui.set_file_error(error.into()),
+                        });
+
+                        let app_state = state.lock().await;
+                        let visualisation_state = Arc::clone(&app_state.visualisation_state);
+                        let visualisation_state = visualisation_state.lock().await;
+                        visualisation_state
+                            .render(
+                                VisualisationMode::Timeline,
+                                0,
+                                timeline_width,
+                                timeline_height,
+                                &app_state,
+                            )
+                            .await;
                     }
-                });
+                    Ok(None) => on_ui(ui_weak, |ui| ui.set_file_loading(false)),
+                    Err(error) => on_ui(ui_weak, move |ui| {
+                        ui.set_file_loading(false);
+                        ui.set_file_error(error.into());
+                    }),
+                }
             });
-            let _ = handle.join();
         });
     }
     // Skip forward event
     {
         let state = Arc::clone(&state);
+        #[cfg(not(target_arch = "wasm32"))]
         let runtime = Arc::clone(&runtime);
         let ui_weak = ui.as_weak();
         ui.on_skip_forward(move || {
             let state = Arc::clone(&state);
             let ui_weak = ui_weak.clone();
-            runtime.spawn(async move {
+            spawn_ui_future!(runtime.as_ref(), async move {
                 let mut app_state = state.lock().await;
                 app_state
                     .handle_playback_event(PlaybackEvent::SkipForwardEvent)
@@ -211,12 +235,13 @@ fn wire(
     // Skip backward event
     {
         let state_for_skip_backward = Arc::clone(&state);
+        #[cfg(not(target_arch = "wasm32"))]
         let runtime = Arc::clone(&runtime);
         let ui_weak = ui.as_weak();
         ui.on_skip_backward(move || {
             let state = Arc::clone(&state_for_skip_backward);
             let ui_weak = ui_weak.clone();
-            runtime.spawn(async move {
+            spawn_ui_future!(runtime.as_ref(), async move {
                 let mut app_state = state.lock().await;
                 app_state
                     .handle_playback_event(PlaybackEvent::SkipBackwardEvent)
@@ -231,10 +256,11 @@ fn wire(
     // Pause/play event
     {
         let state = Arc::clone(&state);
+        #[cfg(not(target_arch = "wasm32"))]
         let runtime = Arc::clone(&runtime);
         ui.on_pause_play(move |is_paused| {
             let state = Arc::clone(&state);
-            runtime.spawn(async move {
+            spawn_ui_future!(runtime.as_ref(), async move {
                 let mut app_state = state.lock().await;
                 if is_paused {
                     app_state
@@ -251,13 +277,15 @@ fn wire(
     // Skip to start/end event
     {
         let state = Arc::clone(&state);
+        #[cfg(not(target_arch = "wasm32"))]
         let runtime = Arc::clone(&runtime);
         let ui_weak = ui.as_weak();
         ui.on_skip_start_end(move |is_start| {
             let state = Arc::clone(&state);
+            #[cfg(not(target_arch = "wasm32"))]
             let runtime = Arc::clone(&runtime);
             let ui_weak = ui_weak.clone();
-            runtime.spawn(async move {
+            spawn_ui_future!(runtime.as_ref(), async move {
                 let mut app_state = state.lock().await;
                 let start_ts = app_state.playback_state.lock().await.start_timestamp;
                 let end_ts = app_state.playback_state.lock().await.end_timestamp;
@@ -289,7 +317,7 @@ fn wire(
         let ui_weak = ui.as_weak();
         let state = Arc::clone(&state);
 
-        runtime.spawn(async move {
+        spawn_ui_future!(runtime.as_ref(), async move {
             while timestamp_rx.changed().await.is_ok() {
                 let (new_ts, offset) = *timestamp_rx.borrow_and_update();
                 let ui_weak = ui_weak.clone();
@@ -298,7 +326,7 @@ fn wire(
         });
 
         // Start tick thread, this idles when the playback state is not Play
-        runtime.spawn(async move {
+        spawn_ui_future!(runtime.as_ref(), async move {
             let state = Arc::clone(&state);
             Playback::tick(state.clone(), timestamp_tx.clone()).await;
         });
@@ -306,12 +334,14 @@ fn wire(
     // Update decay mode for time surface
     {
         let state = Arc::clone(&state);
+        #[cfg(not(target_arch = "wasm32"))]
         let runtime = Arc::clone(&runtime);
         ui.on_decay_mode_changed(move |new_decay_mode| {
             println!("slint callback for decay mode change: {}", new_decay_mode);
             let state = Arc::clone(&state);
+            #[cfg(not(target_arch = "wasm32"))]
             let runtime = Arc::clone(&runtime);
-            runtime.spawn(async move {
+            spawn_ui_future!(runtime.as_ref(), async move {
                 let visualisation = {
                     let app_state = state.lock().await;
                     Arc::clone(&app_state.visualisation_state)
@@ -339,12 +369,14 @@ fn wire(
     // Update decay constant for time surface
     {
         let state = Arc::clone(&state);
+        #[cfg(not(target_arch = "wasm32"))]
         let runtime = Arc::clone(&runtime);
         ui.on_decay_constant_changed(move |decay_ms| {
             println!("slint callback for decay constant: {}", decay_ms);
             let state = Arc::clone(&state);
+            #[cfg(not(target_arch = "wasm32"))]
             let runtime = Arc::clone(&runtime);
-            runtime.spawn(async move {
+            spawn_ui_future!(runtime.as_ref(), async move {
                 let visualisation = {
                     let app_state = state.lock().await;
                     Arc::clone(&app_state.visualisation_state)
@@ -365,9 +397,9 @@ fn wire(
             let _ = size_tx.send((width.round() as u32, height.round() as u32));
         });
 
-        runtime.spawn(async move {
+        spawn_ui_future!(runtime.as_ref(), async move {
             while size_rx.changed().await.is_ok() {
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await; // debounce resizes to prevent rapid rendering
+                sleep(std::time::Duration::from_millis(50)).await; // debounce resizes to prevent rapid rendering
                 let (width, height) = *size_rx.borrow_and_update();
                 if width < 50 || height < 50 {
                     continue;
@@ -389,17 +421,23 @@ fn wire(
     // TODO: throttle this a bit so that rendering does not need to occur instantly.
     {
         let ui_weak = ui.as_weak();
-        runtime.spawn(async move {
+        spawn_ui_future!(runtime.as_ref(), async move {
+
+            #[cfg(not(target_arch = "wasm32"))]
             let mut last_update = std::time::Instant::now();
 
             while let Some(image_update) = render_rx.recv().await {
-                let elapsed = last_update.elapsed();
-                println!(
-                    "time between renders: {:?}, fps: {}",
-                    elapsed,
-                    1.0 / elapsed.as_secs_f64()
-                );
-                last_update = std::time::Instant::now();
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let elapsed = last_update.elapsed();
+                    println!(
+                        "time between renders: {:?}, fps: {}",
+                        elapsed,
+                        1.0 / elapsed.as_secs_f64()
+                    );
+                    last_update = std::time::Instant::now();
+                }
+
                 match image_update.target {
                     RenderTarget::PreviewWindow(0) => {
                         let ui_weak = ui_weak.clone();
@@ -442,24 +480,37 @@ fn wire(
 
 async fn pick_and_open_file(
     state: Arc<Mutex<AppState>>,
-) -> Result<Option<(PathBuf, Option<VideoMetadata>, FileDataTable)>, String> {
-    let Some(path) = rfd::FileDialog::new()
+) -> Result<Option<(String, Option<VideoMetadata>, FileDataTable)>, String> {
+    let Some(fh) = rfd::AsyncFileDialog::new()
         .add_filter(".aedat4", &["aedat4"])
         .pick_file()
+        .await
     else {
         return Ok(None);
     };
 
-    let path_for_open = path.clone();
+    #[cfg(not(target_arch = "wasm32"))]
+    let file_path = fh.path().clone().to_string_lossy().into_owned();
 
-    let file = tokio::fs::File::open(&path_for_open)
-        .await
-        .map_err(|err| format!("could not open file: {} - {err}", path_for_open.display()))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let source = Box::new(File::open(file_path.clone()).await.map_err(|_e| "err")?);
 
-    let decoder = Aedat4
-        .open(file)
-        .await
-        .map_err(|_err| "could not decode file".to_string())?;
+    #[cfg(target_arch = "wasm32")]
+    let file_path = fh.file_name();
+
+    #[cfg(target_arch = "wasm32")]
+    let file_path = fh.file_name();
+
+    // TODO: DO NOT LOAD ENTIRE FILE INTO MEMORY IN WASM BUILDS.
+    // FIND OUT HOW TO READ FILE CHUNKS IN WASM BUILDS.
+    // WE NEED TO MAKE A CUSTOM READER WHICH IMPLEMENTS AsyncRead AND AsyncSeek.
+    #[cfg(target_arch = "wasm32")]
+    let source: io::codec::ByteSource = {
+        let bytes = fh.read().await;
+        Box::new(futures::io::Cursor::new(bytes).compat())
+    };
+
+    let decoder = Aedat4.open(source).await.map_err(|_err| format!("could not create decoder"))?;
 
     let metadata = decoder.metadata.clone();
 
@@ -467,7 +518,7 @@ async fn pick_and_open_file(
 
     state.lock().await.set_file_state(*decoder).await;
 
-    Ok(Some((path, metadata, file_data_table)))
+    Ok(Some((file_path.clone(), metadata, file_data_table)))
 }
 
 fn update_timestamp(ui_weak: slint::Weak<AppWindow>, timestamp: u64, offset: u64) {

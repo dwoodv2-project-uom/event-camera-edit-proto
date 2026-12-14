@@ -17,9 +17,18 @@ slint = { version = "1.18.1", features = [
     "renderer-femtovg-wgpu",
 ] }
 wgpu = { version = "30.0.1", features = ["wgsl"] }
+tokio-util = { version = "0.7.20", features = ["compat"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-getrandom = { version = "0.3.4", features = ["wasm_js"] }
+getrandom = { version = "0.4.3", features = ["wasm_js"] }
+web-fs = "0.2.9"
+wasmtimer = "0.4.5"
+tokio-fs-ext = "0.7.8"
+web-sys = { version = "0.3", features = ["console"] }
+futures = "0.3"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["fs", "rt-multi-thread"] }
 
 [build-dependencies]
 slint-build = "1.18.1"

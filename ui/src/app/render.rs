@@ -201,7 +201,7 @@ impl Renderer for VisualisationState {
 
                     let delta_t = self.params.event_frame_params.delta_t as u64 * 1000;
 
-                    let packets = if checkpoint_ts > timestamp - delta_t as u64 {
+                    let packets = if checkpoint_ts > timestamp.saturating_sub(delta_t as u64) {
                         // Checkpoint is within delta T so we can read less (from C) using caching
                         // t-dt -------- C------------t
 
