@@ -2,8 +2,18 @@
 resolver = "3"
 members = ["crates/io",
     "ui",
-    #"crates/core",
+    "benches",
 ]
+
+[workspace.dependencies]
+# ensure same version of tokio is used throught crates
+tokio = { version = "1", default-features = false, features = [
+    "sync",
+    "macros",
+    "io-util",
+    "rt",
+    "time",
+] }
 
 [profile.dev.package."*"]
 opt-level = 2
@@ -15,7 +25,7 @@ opt-level = 2
 # Universal lints:
 
 [workspace.lints.rust]
-unsafe_code = "deny"
+#unsafe_code = "deny" we use flatbuffers root_as_unchecked, this has much better peformance, the buffer is valid all the time, and is called a lot.
 
 elided_lifetimes_in_paths = "warn"
 future_incompatible = { level = "warn", priority = -1 }

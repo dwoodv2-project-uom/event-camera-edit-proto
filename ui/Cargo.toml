@@ -6,15 +6,38 @@ edition = "2024"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-slint = { version="1.18.1", features=["unstable-wgpu-30", "renderer-femtovg-wgpu"] }
+io = { path = "../crates/io" }
+chrono = "0.4.45"
+rfd = "0.15"
+tokio = { workspace = true }
+plotters = "0.3.7"
+rand = "0.10.3"
+slint = { version = "1.18.1", features = [
+    "unstable-wgpu-30",
+    "renderer-femtovg-wgpu",
+] }
 wgpu = { version = "30.0.1", features = ["wgsl"] }
+tokio-util = { version = "0.7.20", features = ["compat"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-getrandom = { version = "0.3.4", features = ["wasm_js"] }
+getrandom = { version = "0.4.3", features = ["wasm_js"] }
+web-fs = "0.2.9"
+wasmtimer = "0.4.5"
+tokio-fs-ext = "0.7.8"
+web-sys = { version = "0.3", features = ["console"] }
+futures = "0.3"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["fs", "rt-multi-thread"] }
 
 [build-dependencies]
+lucide-slint = "1.93.0"
 slint-build = "1.18.1"
 
 [profile.release]
 codegen-units = 1
 lto = true
+
+[features]
+# expose additional methods only to be used for benchmark code.
+benchmarking = []
