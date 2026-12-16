@@ -281,8 +281,7 @@ component VisualisationTile inherits Rectangle {
 
 export component AppWindow inherits Window {
     default-font-size: 10pt;
-    preferred-width: 1920px;
-    preferred-height: 1080px;
+
     background: #1e2127;
 
     in property <image> texture;
@@ -467,8 +466,8 @@ export component AppWindow inherits Window {
                             preview_source: root.preview_texture_1;
                         }
                     }
-                } 
-            } 
+                }
+            }
 
             // Resizable Container Splitter (between Tiling Container and Right Sidebar)
             Rectangle {

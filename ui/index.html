@@ -1,6 +1,40 @@
 <html>
     <head>
          <title>Neuromorphic video editor</title>
+         <meta name="viewport" content="width=device-width, initial-scale=1">
+
+         <style>
+
+         /* Force canvas to fill the entire viewport */
+
+         html, body {
+             margin: 0;
+             padding: 0;
+             width: 100%;
+             height: 100%;
+             overflow: hidden;
+         }
+
+         #canvas {
+             display: block;
+             width: 100% !important;
+             height: 100% !important;
+         }
+
+         </style>
+
+         <script>
+
+         function checkForWGPU() {
+             if (!navigator.gpu) {
+                 alert("WebGPU is not supported on this browser. Please use a newer browser");
+                 return;
+             }
+         }
+
+         window.onload = checkForWGPU;
+
+         </script>
     </head>
     <body>
         <!-- canvas required by the Slint runtime -->
