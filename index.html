@@ -1,0 +1,57 @@
+<html>
+    <head>
+         <title>Neuromorphic video editor</title>
+         <meta name="viewport" content="width=device-width, initial-scale=1 ">
+
+         <style>
+
+         /* Force canvas to fill the entire viewport */
+
+         html, body {
+             margin: 0;
+             padding: 0;
+             width: 100%;
+             height: 100%;
+             overflow: hidden;
+         }
+
+         #canvas {
+             display: block;
+             width: 100% !important;
+             height: 100% !important;
+         }
+
+         </style>
+
+         <script>
+
+         function checkForWGPU() {
+             if (!navigator.gpu) {
+                 alert("WebGPU is not supported on this browser. Please use a newer browser");
+                 return;
+             }
+         }
+
+         window.onload = checkForWGPU;
+
+         </script>
+    <link rel="modulepreload" href="https://dwoodv2-project-uom.github.io/event-camera-edit-proto/event_camera_editor_ui.js" crossorigin="anonymous" integrity="sha384-4hdRHmedWUFAEbmfqVqOGPcn3dIOu/gHKdi2Lh7YaY8NamaRmKuLkBC8sVQBadnj"><link rel="preload" href="https://dwoodv2-project-uom.github.io/event-camera-edit-proto/event_camera_editor_ui_bg.wasm" crossorigin="anonymous" integrity="sha384-dR6D4SIo7pVCj667pKutZK2ouhGNaRrINUlO0FpyJNK/StMIZasLURqoc9czSyxl" as="fetch" type="application/wasm"></head>
+    <body>
+        <!-- canvas required by the Slint runtime -->
+        <canvas id="canvas"></canvas>
+
+        
+<script type="module">
+import init, * as bindings from 'https://dwoodv2-project-uom.github.io/event-camera-edit-proto/event_camera_editor_ui.js';
+
+const wasm = await init({ module_or_path: 'https://dwoodv2-project-uom.github.io/event-camera-edit-proto/event_camera_editor_ui_bg.wasm' });
+
+
+window.wasmBindings = bindings;
+
+
+dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
+
+</script>
+    </body>
+</html>
