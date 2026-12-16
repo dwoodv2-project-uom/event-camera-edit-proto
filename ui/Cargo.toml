@@ -31,6 +31,7 @@ futures = "0.3"
 tokio = { workspace = true, features = ["fs", "rt-multi-thread"] }
 
 [build-dependencies]
+lucide-slint = "1.93.0"
 slint-build = "1.18.1"
 
 [profile.release]

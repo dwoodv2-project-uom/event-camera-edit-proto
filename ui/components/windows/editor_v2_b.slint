@@ -7,7 +7,10 @@ import {
     CheckBox,
 } from "std-widgets.slint";
 import { DebugPopup } from "debug.slint";
-import { Timeline } from "timeline.slint";
+import { Timeline } from "../widgets/timeline.slint";
+import { IconDisplay, IconSet, Icon } from "@lucide";
+import { IconButton } from "../widgets/icon_button.slint";
+
 
 export struct TileState {
     id: int,
@@ -57,9 +60,9 @@ component VisualisationTile inherits Rectangle {
                     spacing: 4px;
                     alignment: start;
 
-                    Button {
-                        text: "⚙";
-                        width: 28px;
+
+                    IconButton {
+                        icon: IconSet.Settings2;
                         checked: root.state.settings_open;
                         clicked => {
                             root.state.settings_open = !root.state.settings_open;
@@ -69,9 +72,8 @@ component VisualisationTile inherits Rectangle {
                         }
                     }
 
-                    Button {
-                        text: "🎨";
-                        width: 28px;
+                    IconButton {
+                        icon: IconSet.Palette;
                         checked: root.state.colour_open;
                         clicked => {
                             root.state.colour_open = !root.state.colour_open;
@@ -81,28 +83,25 @@ component VisualisationTile inherits Rectangle {
                         }
                     }
 
-                    Button {
-                        text: "⬓"; // Horizontal split
-                        width: 28px;
-                        clicked => { root.split_tile("horizontal"); }
+                    IconButton {
+                        icon: IconSet.Camera;
+                        clicked => {  root.save_snapshot();  }
                     }
 
-                    Button {
-                        text: "⬒"; // Vertical split
-                        width: 28px;
+
+                    IconButton {
+                        icon: IconSet.Columns2PlusRight;
                         clicked => { root.split_tile("vertical"); }
                     }
 
-                    Button {
-                        text: "⧉"; // Expand / pop out into new window
-                        width: 28px;
-                        clicked => { root.popout_tile(); }
+                    IconButton {
+                        icon: IconSet.Rows2PlusBottom;
+                        clicked => { root.split_tile("horizontal"); }
                     }
 
-                    Button {
-                        text: "📷"; // Save image snapshot
-                        width: 28px;
-                        clicked => { root.save_snapshot(); }
+                    IconButton {
+                        icon: IconSet.Maximize;
+                        clicked => { root.popout_tile(); }
                     }
                 }
 
@@ -122,9 +121,10 @@ component VisualisationTile inherits Rectangle {
                         }
                     }
 
-                    Button {
-                        text: "✕";
-                        width: 28px;
+
+                    IconButton {
+                        icon: IconSet.X;
+                        icon_colour: #FF0000;
                         clicked => { root.close_tile(); }
                     }
                 }
@@ -188,10 +188,10 @@ component VisualisationTile inherits Rectangle {
                     font-weight: 700;
                     color: #ffffff;
                 }
-                Button {
-                    text: "✕";
-                    width: 22px;
-                    height: 22px;
+
+                IconButton {
+                    icon: IconSet.X;
+                    icon_colour: #FF0000;
                     clicked => { root.state.settings_open = false; }
                 }
             }
@@ -281,7 +281,6 @@ component VisualisationTile inherits Rectangle {
 
 export component AppWindow inherits Window {
     default-font-size: 10pt;
-
     background: #1e2127;
 
     in property <image> texture;
@@ -413,18 +412,16 @@ export component AppWindow inherits Window {
                                     }
 
                                     // Close tab 'x' only shown when > 1 layout exists
-                                    if root.layouts.length > 1 : Button {
-                                        text: "✕";
-                                        width: 20px;
-                                        height: 20px;
+                                    if root.layouts.length > 1 : IconButton {
+                                        icon: IconSet.X;
+                                        icon_colour: #FF0000;
                                     }
                                 }
                             }
 
-                            Button {
-                                text: "+";
-                                width: 26px;
-                                height: 24px;
+                            IconButton {
+                                icon: IconSet.Plus;
+                                icon_colour: #00FF00;
                             }
                         }
                     }
@@ -549,7 +546,7 @@ export component AppWindow inherits Window {
             border-width: 1px;
             border-color: #3a3f4b;
 
-            property <string> pause_play_icon: "▶︎";
+            property <Icon> pause_play_icon: IconSet.Play;
 
             VerticalLayout {
                 padding: 4px;
@@ -560,17 +557,37 @@ export component AppWindow inherits Window {
                     spacing: 12px;
                     alignment: start;
 
-                    Button { text: "⏮"; clicked => { root.skip_start_end(true); } }
-                    Button { text: "<"; clicked => { root.skip_backward(); } }
-                    Button {
-                        text: pause_play_icon;
+                    IconButton {
+                        icon: IconSet.SkipBack;
                         clicked => {
-                            pause_play_icon = pause_play_icon == "⏸" ? "▶︎" : "⏸";
-                            root.pause_play(pause_play_icon == "▶︎");
+                            root.skip_start_end(true);
                         }
                     }
-                    Button { text: ">"; clicked => { root.skip_forward(); } }
-                    Button { text: "⏭"; clicked => { root.skip_start_end(false); } }
+
+                    IconButton {
+                        icon: IconSet.StepBack;
+                        clicked => { root.skip_backward(); }
+                    }
+
+                    IconButton {
+                        icon: pause_play_icon;
+                        label: "pause";
+                        clicked => {
+                            self.label = self.label == "pause" ? "play" : "pause";
+                            self.icon = self.label == "pause" ? IconSet.Pause : IconSet.Play;
+                            root.pause_play(self.label == "pause");
+                        };
+                    }
+
+                    IconButton {
+                        icon: IconSet.StepForward;
+                        clicked => { root.skip_forward(); };
+                    }
+
+                    IconButton {
+                        icon: IconSet.SkipForward;
+                        clicked => { root.skip_start_end(false); };
+                    }
 
                     Text { text: "Speed: 1.0x"; color: #abb2bf; vertical-alignment: center; }
                     Text {

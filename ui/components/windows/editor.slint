@@ -6,7 +6,8 @@ import {
     TextEdit,
 } from "std-widgets.slint";
 import { DebugPopup } from "debug.slint";
-import { Timeline } from "timeline.slint";
+import { Timeline } from "../widgets/timeline.slint";
+import { IconTextButton } from "../widgets/icon_button.slint";
 
 export component AppWindow inherits Window {
     default-font-size: 10pt;
@@ -267,12 +268,6 @@ export component AppWindow inherits Window {
             spacing: 20px;
             height: 2%;
             // TODO: use proper icons rather than ASCII, these are just placeholder
-            Button {
-                text: "⏮";
-                clicked => {
-                    skip_start_end(true)
-                }
-            }
 
             Button {
                 text: "<";
